@@ -1,5 +1,5 @@
 import { hasRecords, signInUrl } from "./signIn";
-import CollegeSignIn from "./CollegeSignIn";
+import CollegeSignIn, { type SignInMode } from "./CollegeSignIn";
 import { useAutoSync } from "./AutoSync";
 import { applyAuto } from "./autoData";
 import { semester, termLabel } from "./semesters";
@@ -9,7 +9,7 @@ import { newPlanner } from "./grades";
 import { GraduationCap } from "lucide-react";
 import { ScheduleHero, Timetable } from "./Timetable";
 import { today, fetchedAt } from "./schedule";
-import { collegeRefresh } from "./storage";
+import { collegeRefresh, switchSemester } from "./storage";
 import { CalendarRange } from "lucide-react";
 import { Marks, MarksHero } from "./MarksView";
 import { useState, useEffect, type CSSProperties } from "react";
@@ -79,6 +79,33 @@ function App() {
   const [signIn, setSignIn] = useState(
     () => !savedRecords || new URLSearchParams(location.search).has("code"),
   );
+  async function finishRefresh(snapshots: unknown) {
+    const { next, replacing, missing } = collegeRefresh(model, snapshots);
+    if (
+      replacing &&
+      !window.confirm(
+        "We can’t verify that the saved records belong to this account. Replace records for the returned semesters? Your grade plans will stay on this device.",
+      )
+    )
+      return;
+    let updated = next;
+    if (
+      !hasRecords(model) &&
+      !updated.courses.length &&
+      Array.isArray(snapshots) &&
+      snapshots.length
+    ) {
+      updated = switchSemester(updated, semester(snapshots[0].term));
+    }
+    save(updated);
+    setSignIn(false);
+    if (missing.length)
+      setSyncNote(
+        "No new report for " +
+          missing.map(termLabel).join(", ") +
+          ". Existing records there are unchanged.",
+      );
+  }
   async function connect(code?: string, state?: string, collegeId?: string) {
     setSyncNote("");
     setConnecting(true);
@@ -109,28 +136,44 @@ function App() {
       }
       if (data.term !== term || localStorage.getItem(key) !== saved)
         throw Error();
-      const { next, replacing, missing } = collegeRefresh(
-        model,
-        data.snapshots,
-      );
-      if (
-        replacing &&
-        !window.confirm(
-          "We can’t verify that the saved records belong to this account. Replace records for the returned semesters? Your grade plans will stay on this device.",
-        )
-      )
-        return;
-      save(next);
-      setSignIn(false);
-      if (missing.length)
-        setSyncNote(
-          "No new report for " +
-            missing.map(termLabel).join(", ") +
-            ". Existing records there are unchanged.",
-        );
+      await finishRefresh(data.snapshots);
     } catch {
       setWarning(
         "College sign-in didn’t finish. Your saved records are unchanged.",
+      );
+    } finally {
+      setConnecting(false);
+    }
+  }
+  async function connectToken(rawToken: string) {
+    const accessToken = rawToken.trim().replace(/^x-access-token:\s*/i, "");
+    if (!accessToken) return;
+    setSyncNote("");
+    setConnecting(true);
+    setWarning("");
+    try {
+      const saved = localStorage.getItem(key);
+      const result = await fetch("/api/attendance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Rollcall": "1" },
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(22000),
+        body: JSON.stringify({ action: "aub", accessToken }),
+      });
+      if (result.status === 401) {
+        setWarning(
+          "Your AUB x-access-token was rejected or expired. Copy a fresh token and try again.",
+        );
+        return;
+      }
+      if (!result.ok) throw Error();
+      const data = await result.json();
+      if (localStorage.getItem(key) !== saved) throw Error();
+      await finishRefresh(data.snapshots);
+    } catch {
+      setWarning(
+        "AUB sign-in didn’t finish. Your saved records are unchanged.",
       );
     } finally {
       setConnecting(false);
@@ -232,7 +275,11 @@ function App() {
         saved={savedRecords}
         busy={connecting}
         warning={warning}
-        start={(id) => void connect(undefined, undefined, id)}
+        start={(value, mode: SignInMode) =>
+          void (mode === "token"
+            ? connectToken(value)
+            : connect(undefined, undefined, value))
+        }
         home={() => {
           setSignIn(false);
           setWarning("");

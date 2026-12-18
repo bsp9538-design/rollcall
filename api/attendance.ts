@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { studentAttendance } from "./_student.ts";
 import { parseCourses } from "../src/data.ts";
 import { parseSchedule, timetable } from "../src/schedule.ts";
 import { aubEndpoint, attendanceURL, semesters } from "../src/semesters.ts";
@@ -84,6 +85,20 @@ export default async function handler(
   }
 
   if (body.disconnect) return send(200, { ok: true });
+
+  if (body.action === "student-view") {
+    if (body.allowHttp !== true) return send(400, { error: "http_consent" });
+    try {
+      const result = await studentAttendance(
+        body.username as string,
+        body.password as string,
+        body.semester,
+      );
+      return send(result.status, result.status === 200 ? result : {});
+    } catch {
+      return send(502, { error: "sync_failed" });
+    }
+  }
 
   const options = {
     redirect: "error",

@@ -1,15 +1,20 @@
 import { hasRecords, signInUrl } from "./signIn";
-import CollegeSignIn, { type SignInMode } from "./CollegeSignIn";
+import CollegeSignIn from "./CollegeSignIn";
 import { useAutoSync } from "./AutoSync";
 import { applyAuto } from "./autoData";
-import { semester, termLabel } from "./semesters";
+import { semester, termLabel, type Semester } from "./semesters";
 import { OfflineStatus, localRelay } from "./Install";
 import GradeView, { GradeHero } from "./GradeView";
 import { newPlanner } from "./grades";
 import { GraduationCap } from "lucide-react";
 import { ScheduleHero, Timetable } from "./Timetable";
 import { today, fetchedAt } from "./schedule";
-import { collegeRefresh, switchSemester } from "./storage";
+import {
+  collegeRefresh,
+  refreshed,
+  switchSemester,
+  type RefreshData,
+} from "./storage";
 import { CalendarRange } from "lucide-react";
 import { Marks, MarksHero } from "./MarksView";
 import { useState, useEffect, type CSSProperties } from "react";
@@ -145,39 +150,14 @@ function App() {
       setConnecting(false);
     }
   }
-  async function connectToken(rawToken: string) {
-    const accessToken = rawToken.trim().replace(/^x-access-token:\s*/i, "");
-    if (!accessToken) return;
+  function applyAubLogin(result: RefreshData, selected: Semester) {
+    const base =
+      semester(model.semester) === selected
+        ? model
+        : switchSemester(model, selected);
+    save(refreshed(base, result));
+    setSignIn(false);
     setSyncNote("");
-    setConnecting(true);
-    setWarning("");
-    try {
-      const saved = localStorage.getItem(key);
-      const result = await fetch("/api/attendance", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Rollcall": "1" },
-        cache: "no-store",
-        redirect: "error",
-        signal: AbortSignal.timeout(22000),
-        body: JSON.stringify({ action: "aub", accessToken }),
-      });
-      if (result.status === 401) {
-        setWarning(
-          "Your AUB x-access-token was rejected or expired. Copy a fresh token and try again.",
-        );
-        return;
-      }
-      if (!result.ok) throw Error();
-      const data = await result.json();
-      if (localStorage.getItem(key) !== saved) throw Error();
-      await finishRefresh(data.snapshots);
-    } catch {
-      setWarning(
-        "AUB sign-in didn’t finish. Your saved records are unchanged.",
-      );
-    } finally {
-      setConnecting(false);
-    }
   }
   useEffect(() => {
     const q = new URLSearchParams(location.search);
@@ -272,14 +252,12 @@ function App() {
   if (signIn)
     return (
       <CollegeSignIn
+        term={term}
         saved={savedRecords}
         busy={connecting}
         warning={warning}
-        start={(value, mode: SignInMode) =>
-          void (mode === "token"
-            ? connectToken(value)
-            : connect(undefined, undefined, value))
-        }
+        startOAuth={(id) => void connect(undefined, undefined, id)}
+        onAubLogin={applyAubLogin}
         home={() => {
           setSignIn(false);
           setWarning("");
@@ -334,7 +312,7 @@ function App() {
           <RefreshCw size={15} />
           {connecting
             ? "Connecting…"
-            : source === "College"
+            : source === "College" || source === "AUB"
               ? "Refresh"
               : "Sign in"}
         </button>
